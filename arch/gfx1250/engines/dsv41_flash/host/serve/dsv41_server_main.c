@@ -507,7 +507,7 @@ int main(int argc, char **argv) {
         "DSV41_ROUTER_BF16_TDM", "DSV41_ROUTER_16X16", "DSV41_ROUTER_FAST_PRIVATE",
         "DSV41_ROUTER_BIG_V2", "DSV41_ROUTER_V3", "DSV41_SEAM_TG1", "DSV41_SEAM_TG2", "DSV41_SEAM_TG8", "DSV41_SEAM_TG16",
         "DSV41_SEAM_TG4C", "DSV41_SEAM_WIDE", "DSV41_SEAM16", "DSV41_SEAM16_BF16", "DSV41_GEMM_M1024", "DSV41_SCORER_MQA", "DSV41_MOE_GU_R32",
-        "DSV41_SEAM_PUSH", "DSV41_SEAM_CLUSTER", "DSV41_KV4", "DSV41_INDEX_STAGE", "DSV41_TILE_CACHE", "DSV41_LOCAL_PIDS",
+        "DSV41_MHC_ASM", "DSV41_SEAM_PUSH", "DSV41_SEAM_CLUSTER", "DSV41_KV4", "DSV41_INDEX_STAGE", "DSV41_TILE_CACHE", "DSV41_LOCAL_PIDS",
         "DSV41_PAR_WIRE", "DSV41_ROUTER_FAST", "DSV41_MOE_GU_MID", "DSV41_MOE_GU_SH2", "DSV41_WQB_IN",
 #ifdef DSV41_WITH_STEP1
         "DSV41_STEP1", "DSV41_STEP1_WIDEN_ACTIVE",
@@ -1398,6 +1398,15 @@ int main(int argc, char **argv) {
                 PL_SEAM16_MIN_M, PL_SEAM16_N2_MAX_M, PL_SEAM16_N2_BLOCK, PL_SEAM16_N2_CLUSTER, PL_SEAM16_N2_LDS,
                 PL_SEAM16_N5_MIN_M, PL_SEAM16_MAX_M, PL_SEAM16_N5_BLOCK, PL_SEAM16_N5_CLUSTER, PL_SEAM16_N5_LDS);
     }
+    const char *mhc_env = getenv("DSV41_MHC_ASM");
+    if (mhc_env && !strcmp(mhc_env, "1")) {
+        if (!spush || strcmp(spush, "1")) {
+            fprintf(stderr, "server: DSV41_MHC_ASM=1 needs DSV41_SEAM_PUSH=1\n");
+            return 2;
+        }
+        dsv41_kernels_use_mhc_asm(1);
+        fprintf(stderr, "server: DSV41_MHC_ASM=1 overrides ordinary seams with fused BF16 ASM\n");
+    }
     const char *seam16_bf_env = getenv("DSV41_SEAM16_BF16");
     if (seam16_bf_env && !strcmp(seam16_bf_env, "1")) {
         if (!spush || strcmp(spush, "1")) {
@@ -1541,7 +1550,7 @@ int main(int argc, char **argv) {
     lc.tile_moe_dn = dn_tile_on;
     lc.plane_gemm = plane_on;
     lc.ws_n32k4 = dsv41_gemm_tdm_mask();
-    lc.hc_fn_bf16 = dsv41_seam_v7_bf16_enabled() || dsv41_seam16_bf16_enabled();
+    lc.hc_fn_bf16 = dsv41_mhc_asm_enabled() || dsv41_seam_v7_bf16_enabled() || dsv41_seam16_bf16_enabled();
 #ifdef SV_DRY
     lc.dry_plan_only = 1;
 #endif
@@ -1599,7 +1608,7 @@ int main(int argc, char **argv) {
         Dsv41Bind *b = &e.bind[r];
         b->w = (const Dsv41WRef (*)[W_COUNT])model.w[r];
         b->ep_experts = model.ep_experts;
-        b->hc_fn_bf16 = (dsv41_seam_v7_bf16_enabled() || dsv41_seam16_bf16_enabled()) ? (const uint64_t (*)[2])model.hc_fn_bf16[r] : NULL;
+        b->hc_fn_bf16 = lc.hc_fn_bf16 ? (const uint64_t (*)[2])model.hc_fn_bf16[r] : NULL;
         b->ws_n32k4 = dsv41_gemm_tdm_mask() ? (const uint64_t (*)[4])model.ws_n32k4[r] : NULL;
         b->ext[B_IDX_SCORE] = model.idx_score_va[r];
         x.d[r].weights = model.draft_weights[r];

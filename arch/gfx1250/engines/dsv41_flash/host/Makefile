@@ -19,6 +19,7 @@ blobs: deps own
 # kernels from the other dsv41_flash directories (MoE + loader, persistent MoE, E2-4a/b, index, MQA indexer +
 # indexer top-k, heads, hc)
 deps:
+	$(MAKE) -C $(FLASH) -f Mhc.mk mhc NASM=$(NASM)
 	$(MAKE) -C $(FLASH) kernels NASM_216=$(NASM) NASM_301=$(NASM)
 	$(MAKE) -C $(FLASH)/e24a kernels NASM_216=$(NASM)
 	$(MAKE) -C $(FLASH)/e24b kernels NASM_216=$(NASM)

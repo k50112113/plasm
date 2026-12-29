@@ -968,6 +968,13 @@ int dsv41_seam_wide_enabled(void);
 void dsv41_kernels_use_seam16(int on);
 int  dsv41_seam16_enabled(void);
 int  dsv41_launch_seam16(const Dsv41Launch *l);   /* 0=no, 2=n2 (385..768), 5=n5 (769..1024) */
+/* DSV41_MHC_ASM overrides ordinary middle seams only. */
+enum { MHC_OFF, MHC_TG1, MHC_TG4, MHC_TG16, MHC_TAIL, MHC_COUNT };
+void dsv41_kernels_use_mhc_asm(int on);
+int dsv41_mhc_asm_enabled(void);
+int dsv41_launch_mhc_asm(const Dsv41Launch *l);
+extern const uint32_t dsv41_mhc_lds[MHC_COUNT];
+
 /* opt-in (DSV41_SEAM16_BF16=1, needs DSV41_SEAM_PUSH=1, cluster-packet runtime, and BF16 fn):
  * the 77 ordinary K_HC_SEAM launches at M 385..1024 run BF16 b1d2 WMMA mix builds (same block/cluster/LDS as seam16):
  *   - M 385..768:  k_dsv41_hc_seam16_bf16_n2k64.bin (block 256, cluster 10, LDS 122368, grid ceil(M/16)*10)

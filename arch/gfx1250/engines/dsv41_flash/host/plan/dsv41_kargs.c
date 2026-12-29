@@ -151,7 +151,7 @@ static int build_gemm_c8(const B *c, uint8_t *out) {
 /* fn of a seam launch: BF16 for the launches that run the BF16 build, F32 for all others. The same test picks the blob. */
 static uint64_t seam_fn(const B *c) {
     const Dsv41Launch *l = c->l;
-    if (!dsv41_launch_seam_v7(l) && !dsv41_launch_seam16_bf16(l)) return wref(c)->a;
+    if (!dsv41_launch_mhc_asm(l) && !dsv41_launch_seam_v7(l) && !dsv41_launch_seam16_bf16(l)) return wref(c)->a;
     return c->b->hc_fn_bf16 && (l->wt == W_HC_ATTN || l->wt == W_HC_FFN) ? c->b->hc_fn_bf16[l->wl][l->wt == W_HC_FFN] : 0;
 }
 
@@ -167,7 +167,7 @@ static int build_seam(const B *c, uint8_t *out) {
     k.coef_in = P(first ? c->b->first_coef : va(c, l->rd[2]));
     k.coef_out = final_ ? 0 : P(va(c, l->wr[1]));
     const uint64_t fn = final_ ? 0 : seam_fn(c);
-    if (!final_ && (dsv41_launch_seam_v7(l) || dsv41_launch_seam16_bf16(l)) && !fn) return -1;
+    if (!final_ && (dsv41_launch_mhc_asm(l) || dsv41_launch_seam_v7(l) || dsv41_launch_seam16_bf16(l)) && !fn) return -1;
     k.fn = P(fn);
     k.base = final_ ? 0 : P(w->b);
     k.scale = final_ ? 0 : P(w->c);

@@ -148,6 +148,7 @@ typedef struct {
     Dsv41EngineKernel kern_seam_v7;                       /* DSV41_SEAM_V7_BF16=1 (dsv41_launch_seam_v7) */
     Dsv41EngineKernel kern_moe_gu_v6c_s2nb2, kern_moe_gu_v6c_s1nb3, kern_moe_gu_v6c_s2nb3;
     /* opt-in blobs: DSV41_SEAM16=1 (n2/n5), DSV41_SEAM16_BF16=1 (n2k64/n5), DSV41_SCORER_MQA=1, DSV41_MOE_GU_R32=1 */
+    Dsv41EngineKernel kern_mhc[MHC_COUNT];
     Dsv41EngineKernel kern_seam16_n2, kern_seam16_n5, kern_seam16_bf16_n2, kern_seam16_bf16_n5, kern_scorer_mqa, kern_moe_gu_r32;
     /* opt-in blob: DSV41_MOE_DN_SH_M384=1 (v4r1_s2nb3_sh1_dr_w2 target M 97..384) */
     Dsv41EngineKernel kern_dn_sh_m384;

@@ -109,6 +109,8 @@ static const Dsv41EngineKernel *ekern(const Dsv41Engine *e, const Dsv41Launch *l
     if (dsv41_launch_attn_inv_v5(l)) return &e->kern_attn_inv_v5;
     if (dsv41_launch_router_v3_c38(l)) return &e->router_v3_c38;
     if (dsv41_launch_router_v3_c15(l)) return &e->router_v3_c15;
+    const int mhc = dsv41_launch_mhc_asm(l);
+    if (mhc) return &e->kern_mhc[mhc];
     if (dsv41_launch_seam_s4(l)) return &e->kern_seam_s4;      /* before v7: BF16 launches of s4 are v7 launches too (same fn pointer) */
     if (dsv41_launch_seam_v7(l)) return &e->kern_seam_v7;
     if (dsv41_launch_seam_v6(l)) return &e->kern_seam_v6;
@@ -1047,6 +1049,28 @@ static int load_kernels(Dsv41Engine *e, const char *const *dirs, const char **wh
             *why = "missing c512_0 / c512_1 blob (DSV41_GEMM_M1024)"; return -2;
         }
     }
+    if (dsv41_mhc_asm_enabled()) {
+        if (!g_seam_push || !kfd_mgpu_cluster_packets) {
+            *why = "DSV41_MHC_ASM requires push seams and cluster packets"; return -2;
+        }
+        int rc;
+        rc = load_v3_blob(e, dirs, "dsv41f_mhc_post_pre_small_tg1.bin",
+                          "missing dsv41f_mhc_post_pre_small_tg1.bin (DSV41_MHC_ASM)",
+                          dsv41_mhc_lds[MHC_TG1], 216u, 8080u, UINT64_C(0x500ab48583a95d82), &e->kern_mhc[MHC_TG1], why);
+        if (rc) return rc;
+        rc = load_v3_blob(e, dirs, "dsv41f_mhc_post_pre_small_tg4.bin",
+                          "missing dsv41f_mhc_post_pre_small_tg4.bin (DSV41_MHC_ASM)",
+                          dsv41_mhc_lds[MHC_TG4], 216u, 8080u, UINT64_C(0x699d94a798771089), &e->kern_mhc[MHC_TG4], why);
+        if (rc) return rc;
+        rc = load_v3_blob(e, dirs, "dsv41f_mhc_post_pre_cluster.bin",
+                          "missing dsv41f_mhc_post_pre_cluster.bin (DSV41_MHC_ASM)",
+                          dsv41_mhc_lds[MHC_TG16], 216u, 20524u, UINT64_C(0x62da4bf60ebe06b7), &e->kern_mhc[MHC_TG16], why);
+        if (rc) return rc;
+        rc = load_v3_blob(e, dirs, "dsv41f_mhc_post_pre_cluster_tail.bin",
+                          "missing dsv41f_mhc_post_pre_cluster_tail.bin (DSV41_MHC_ASM)",
+                          dsv41_mhc_lds[MHC_TAIL], 216u, 20960u, UINT64_C(0xb1a45e4dac427819), &e->kern_mhc[MHC_TAIL], why);
+        if (rc) return rc;
+    }
     if (dsv41_seam16_bf16_enabled()) {
         int rc = load_v3_blob(e, dirs, "k_dsv41_hc_seam16_bf16_n2k64.bin",
                               "missing k_dsv41_hc_seam16_bf16_n2k64.bin (DSV41_SEAM16_BF16)",
@@ -1267,7 +1291,7 @@ _Static_assert(KC_SEAM + 32u*4u <= KC_ROUTER && KC_ROUTER + 96u*4u <= KC_MOE &&
  * regions and sticky flag. This also covers fused zero-after-read (zrd). */
 static int en_lp_pair(const Dsv41Launch *p, const Dsv41Launch *s, unsigned mask) {
     /* s4 was never tested with the overlap */
-    if (!mask || (s->kernel != K_HC_SEAM && s->kernel != K_HC_POST) || dsv41_launch_seam_s4(s) || dsv41_launch_seam16(s) || dsv41_launch_seam16_bf16(s)) return 0;
+    if (!mask || (s->kernel != K_HC_SEAM && s->kernel != K_HC_POST) || dsv41_launch_mhc_asm(s) || dsv41_launch_seam_s4(s) || dsv41_launch_seam16(s) || dsv41_launch_seam16_bf16(s)) return 0;
     if (!p || p + 1 != s || !s->M || s->M > PL_MAX_M || s->M != p->M ||
         p->lamport_slot >= PL_LAMPORT_SLOTS || s->lamport_slot != p->lamport_slot ||
         !p->grid_wgs || p->cluster || !s->grid_wgs || s->grid_wgs != 10u*dsv41_seam_groups(s->M) ||

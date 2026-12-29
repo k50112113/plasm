@@ -2,10 +2,11 @@
  * SPDX-License-Identifier: MIT
  * GPU check of k_dsv41_hc_seam against gen_hc_cases.py fixtures.
  *
- *   test_hc_gpu KERNEL.bin CASE.bin [CASE.bin ...] [--bench ITERS] [--dry]
+ *   test_hc_gpu KERNEL.bin CASE.bin [CASE.bin ...] [--mhc-cluster] [--bench ITERS] [--dry]
  *
  * One GPU (rank 0). Grid = ceil(M/TG)*10 workgroups of 256 lanes, LDS 107,540 (TG 4) or 27,656 (--tg 1).
- * Pass: S and xb bit-exact, coef rel <= 1e-4, xn within 1 bf16 ulp and xq
+ * --mhc-cluster --tg 1 or 4 selects a full small tile. Default TG16 loads the sibling _tail.bin for incomplete groups of 16 tokens.
+ * Pass: S and xb bit-exact, coef rel <= 1e-4 (0.005 for BF16 cluster), xn within 1 bf16 ulp and xq
  * codes off on <= 0.1% of values, every E8M0 scale exact, counters back to
  * zero, guards intact. Fixtures and the descriptor are checked before any
  * GPU access; a sync failure stops further launches.
@@ -19,6 +20,7 @@
 #include <time.h>
 #include <math.h>
 #include <stdatomic.h>
+#include "../../loader/dsv41_hc_fn_bf16.h"
 
 #define KFD_MEM_VRAM          0x00000001u
 #define KFD_MEM_WRITABLE      0x80000000u
@@ -148,6 +150,7 @@ static void *up(const void *p, size_t n) {
 }
 
 static const uint8_t *g_push;
+static int g_cluster;
 
 static int time_only;
 static int run_case(const char *name, const Case *c, const uint8_t *code, int bench) {
@@ -185,7 +188,13 @@ static int run_case(const char *name, const Case *c, const uint8_t *code, int be
     uint16_t *S = reserve(M * 4 * D * 2);
     k.coef_in = up(c->coef, M * 24 * 4);
     float *co = reserve(M * 24 * 4);
-    k.fn = c->has_fn ? up(c->fn, 24ull * 4 * D * 4) : NULL;
+    if (g_cluster) {
+        uint16_t *weights = reserve(DSV41_HC_FN_BF16_BYTES);
+        if (!weights || dsv41_hc_fn_to_bf16(c->fn, weights)) return -1;
+        k.fn = weights;
+    } else {
+        k.fn = c->has_fn ? up(c->fn, 24ull * 4 * D * 4) : NULL;
+    }
     k.base = up(c->base, 96); k.scale = up(c->scale, 12); k.norm_w = up(c->w, D * 2);
     uint16_t *xb = reserve(M * D * 2), *xn = reserve(M * D * 2);
     float *part = reserve(M * 10 * 26 * 4);
@@ -233,7 +242,7 @@ static int run_case(const char *name, const Case *c, const uint8_t *code, int be
     } else {
         memcpy(ka, &k, sizeof(k));
         atomic_thread_fence(memory_order_seq_cst);
-        kfd_mgpu_enqueue(0, (void *)code, ka, wgs * 256, 256, LDS);
+        kfd_mgpu_enqueue(0, (void *)code, ka, wgs * 256, g_cluster ? (256u | (10u << 16)) : 256u, LDS);
     }
     int64_t rc = kfd_mgpu_sync_all();
     if (rc < 0) { fprintf(stderr, "%s: sync failed (%lld)\n", name, (long long)rc); return -2; }
@@ -262,7 +271,7 @@ static int run_case(const char *name, const Case *c, const uint8_t *code, int be
     for (int r = 0; r < 4 && c->kind == 1; r++)
         for (size_t i = 0; i < M * D / 2; i++) barm += inbox[r][i] != 0x80008000u;
     int lerr = err ? (int)*err : 0;
-    int ok = !bS && !bxb && bxn <= M * D / 1000 && bxq <= M * D / 1000 && !bxs && !bctr && rel < 1e-4 && !barm && !bzero && !lerr &&
+    int ok = !bS && !bxb && bxn <= M * D / 1000 && bxq <= M * D / 1000 && !bxs && !bctr && rel < (g_cluster ? 0.005 : 1e-4) && !barm && !bzero && !lerr &&
              !quiet_bad && guards_ok();
     if (c->kind == 2) printf("%-14s engram split: post wrote outside S=%zu\n", name, quiet_bad);
     if (c->kind == 1) printf("%-14s lamport: inbox not re-armed=%zu err=%d zero_src left=%zu\n", name, barm, lerr, bzero);
@@ -284,16 +293,27 @@ static int run_case(const char *name, const Case *c, const uint8_t *code, int be
     return ok ? 0 : 1;
 }
 
+static uint8_t *upload_code(const uint8_t *blob, size_t n) {
+    size_t size = (n + 8191) & ~(size_t)4095;
+    uint8_t *code = kfd_mgpu_alloc_vram(0, size, KFD_ALLOC_VRAM_EXEC);
+    if (!code) return NULL;
+    memset(code, 0, size);
+    memcpy(code, blob, n);
+    return code;
+}
+
 int main(int argc, char **argv) {
-    int bench = 0, ncase = 0, dry = 0;
+    int bench = 0, ncase = 0, dry = 0, explicit_tg = 0;
     const char *cases[32], *push_path = NULL;
     if (argc < 3) { fprintf(stderr, "usage: %s KERNEL.bin CASE.bin... [--bench N] [--dry]\n", argv[0]); return 64; }
     for (int i = 2; i < argc; i++) {
         if (!strcmp(argv[i], "--bench") && i + 1 < argc) bench = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--mhc-cluster")) g_cluster = 1;
         else if (!strcmp(argv[i], "--push") && i + 1 < argc) push_path = argv[++i];
         else if (!strcmp(argv[i], "--dry")) dry = 1;
         else if (!strcmp(argv[i], "--time-only")) time_only = 1;
         else if (!strcmp(argv[i], "--tg") && i + 1 < argc) {
+            explicit_tg = 1;
             TG = (uint32_t)atoi(argv[++i]);
             if (TG != 1 && TG != 2 && TG != 4) { fprintf(stderr, "--tg must be 1, 2 or 4\n"); return 64; }
             LDS = 1024u * (26u * TG + 1u) + 4u * TG + 4u;
@@ -302,6 +322,14 @@ int main(int argc, char **argv) {
     }
     /* A group of repeated launches is followed by one sync packet in a 4096-entry ring. */
     if (!ncase || bench < 0 || bench >= 4096) return 64;
+    if (g_cluster) {
+        if (!push_path || time_only || bench || TG == 2) {
+            fprintf(stderr, "--mhc-cluster requires --push, optional --tg 1 or 4, and no timing options\n");
+            return 64;
+        }
+        if (!explicit_tg) TG = 16;
+        LDS = TG == 16 ? 122368u : 56320u + 4352u * TG;
+    }
     size_t kn;
     uint8_t *blob = slurp(argv[1], &kn);
     size_t pn = 0;
@@ -317,10 +345,37 @@ int main(int argc, char **argv) {
         return 1;
     }
     static Case cs[32];
+    uint8_t *tail = NULL;
+    size_t tn = 0;
     for (int i = 0; i < ncase; i++) {
         size_t n;
         uint8_t *raw = slurp(cases[i], &n);
         if (!raw || !parse(raw, n, &cs[i])) { fprintf(stderr, "bad fixture %s\n", cases[i]); return 1; }
+        if (g_cluster && (cs[i].kind != 1 || !cs[i].has_fn)) {
+            fprintf(stderr, "%s: mHC requires four inboxes and projection weights\n", cases[i]);
+            return 1;
+        }
+        if (g_cluster && cs[i].M % TG && !tail) {
+            if (TG != 16) {
+                fprintf(stderr, "%s: M must be divisible by TG=%u\n", cases[i], TG);
+                return 1;
+            }
+            size_t len = strlen(argv[1]);
+            if (len < 4 || strcmp(argv[1] + len - 4, ".bin")) return 64;
+            char *path = malloc(len + sizeof("_tail"));
+            if (!path) return 1;
+            memcpy(path, argv[1], len - 4);
+            strcpy(path + len - 4, "_tail.bin");
+            tail = slurp(path, &tn);
+            if (!tail || tn < 512 || rd32(tail) != LDS || rd32(tail + 4) ||
+                rd32(tail + 8) != 216 || rd32(tail + 16) != 256 || rd32(tail + 20) ||
+                (rd32(tail + 56) & 0xffffu) != 0x0408u) {
+                fprintf(stderr, "missing or invalid tail kernel %s\n", path);
+                free(path);
+                return 1;
+            }
+            free(path);
+        }
     }
     if (dry) {
         for (int i = 0; i < ncase; i++)
@@ -336,24 +391,18 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (kfd_mgpu_init(1) < 0) { fprintf(stderr, "kfd_mgpu_init failed\n"); return 1; }
-    size_t csz = (kn + 8191) & ~(size_t)4095;
-    uint8_t *code = kfd_mgpu_alloc_vram(0, csz, KFD_ALLOC_VRAM_EXEC);
-    if (!code) { kfd_mgpu_fini(); return 1; }
-    memset(code, 0, csz);
-    memcpy(code, blob, kn);
-    if (pblob) {
-        size_t psz = (pn + 8191) & ~(size_t)4095;
-        uint8_t *pc = kfd_mgpu_alloc_vram(0, psz, KFD_ALLOC_VRAM_EXEC);
-        if (!pc) { kfd_mgpu_fini(); return 1; }
-        memset(pc, 0, psz);
-        memcpy(pc, pblob, pn);
-        g_push = pc;
+    uint8_t *code = upload_code(blob, kn);
+    uint8_t *tail_code = tail ? upload_code(tail, tn) : NULL;
+    if (pblob) g_push = upload_code(pblob, pn);
+    if (!code || (tail && !tail_code) || (pblob && !g_push)) {
+        kfd_mgpu_fini();
+        return 1;
     }
     atomic_thread_fence(memory_order_seq_cst);
     int fails = 0;
     for (int i = 0; i < ncase; i++) {
         const char *nm = strrchr(cases[i], '/') ? strrchr(cases[i], '/') + 1 : cases[i];
-        int r = run_case(nm, &cs[i], code, bench);
+        int r = run_case(nm, &cs[i], g_cluster && cs[i].M % TG ? tail_code : code, bench);
         if (r) { fails++; break; }
     }
     kfd_mgpu_fini();

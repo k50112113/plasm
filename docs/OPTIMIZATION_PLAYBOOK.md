@@ -126,6 +126,33 @@ gfx1201 and gfx1250 bare-metal GPU qualification (D4).
 - **Pitfalls / Regime Boundaries:**
   - Over-splitting K increases atomic/reduction overhead and fragments L2 reuse of activations. Always benchmark `split_k` thresholds separately for `DPX (3 XCC)` and `SPX (8 XCC)` topologies.
 
+### `OPT-GEMM-09` — Change wave ownership at an LDS barrier
+- **Target Archs** — `gfx1250`
+- **Generalizes to** fused elementwise producers feeding small matrix projections.
+- **Mechanism & Repo Files** — In [mHC](../arch/gfx1250/engines/dsv41_flash/MHC.md#work-distribution), each wave updates four token rows across all four streams. After synchronization the same wave projects one stream across all 16 rows. Two waves split the hidden dimension for each stream.
+- **Why It Works** — Changing ownership gives both phases their preferred layout without reloading the intermediate from global memory.
+- **Pitfalls / Regime Boundaries** — Keep inactive rows in the barrier protocol. Preserve the rounding point and reduction order.
+
+### `OPT-GEMM-10` — Schedule tensor loads by buffer lifetime
+- **Target Archs** — `gfx1250`
+- **Generalizes to** matrix loops with independent work before the first tile.
+- **Mechanism & Repo Files** — [Fused mHC](../arch/gfx1250/engines/dsv41_flash/kernels/dsv41f_mhc_post_pre_cluster.s) issues two K64 tensor loads per wave before inbox processing. Refill each LDS slot once its operand reads complete. Reuse the ring for FP32 projection results after the last tile.
+- **Why It Works** — The prologue overlaps weight transfer with residual arithmetic. Wave-private buffers allow independent refills.
+- **Pitfalls / Regime Boundaries** — Check tensor completion before reading a slot and LDS read completion before overwriting it. Account for peak LDS usage.
+
+### `OPT-GEMM-11` — Reuse output storage for temporary reductions
+- **Target Archs** — `gfx1250`
+- **Generalizes to** projections whose partials fit in an output buffer before its final write.
+- **Mechanism & Repo Files** — [Fused mHC](../arch/gfx1250/engines/dsv41_flash/MHC.md#work-distribution) writes 24 dot products and two square sums per token per hidden split into xn. One cluster barrier publishes the records. A second protects the readers before normalization overwrites xn.
+- **Why It Works** — Keeping rounded xb in registers lets the same group produce the final activation after gathering the square sums.
+- **Pitfalls / Regime Boundaries** — All readers and writers must share the synchronization domain. Check buffer capacity, aliasing and visibility.
+
+### `OPT-GEMM-12` — Match quantization groups to vector width
+- **Target Archs** — `gfx1250`
+- **Generalizes to** fused normalization and block-scaled quantization where several lanes share an output scale.
+- **Mechanism & Repo Files** — [Fused mHC](../arch/gfx1250/engines/dsv41_flash/MHC.md#work-distribution) assigns eight BF16 values to each lane. Four lanes cover a 32-element scale group. Combine local maxima with quad broadcasts, then pack four scale bytes for a single store.
+- **Pitfalls / Regime Boundaries** — Preserve the BF16 rounding point before computing the maximum. Check that groups stay within the DPP row and that live vectors fit the register budget. Measure against a BF16 control with the same vector width to isolate emission cost.
+
 ---
 
 ## 2. Attention, Recurrent State & KV Cache
@@ -290,6 +317,7 @@ gfx1201 and gfx1250 bare-metal GPU qualification (D4).
 - **Pitfalls / Regime Boundaries:**
   - **Never alias inbox memory** between different decode paths (e.g., `B=1` prefill vs. `B=8` verify); stale non-sentinel words from a prior path cause immediate false-ready reads and silent numerical divergence! Always isolate or re-initialize inboxes across path switches.
   - All producers must canonicalize `-0.0` to `+0.0` before writing to a Lamport inbox, or the consumer will spin forever on a legitimate zero value.
+  - **Packed BF16 readiness check on gfx1250.** In [mHC](../arch/gfx1250/engines/dsv41_flash/kernels/dsv41f_mhc_post_pre_cluster.s), reinterpret each half as signed i16. The reserved 0x8000 marker is the smallest possible value. Reduce packed words with `v_pk_min3_i16` and `v_pk_min_i16`, then take the minimum of the two halves. A single compare against −32768 detects even one missing half. If any lane is pending, retry the wave’s system-scope loads before re-arming any slot in that batch. Bound retries and signal errors without skipping workgroup barriers. This relies on canonical zeros and exclusive slot ownership.
 
 ### `OPT-COLL-02`: Producer-Epilogue Direct `B128_SYS` Push into Peer Lamport Inboxes
 - **Target Archs:** `gfx1250`

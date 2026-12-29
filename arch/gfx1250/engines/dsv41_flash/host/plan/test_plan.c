@@ -861,6 +861,46 @@ int main(int argc, char **argv) {
                (bad || n_gu < 900 || n_rt16 != 80 || n_tg4c != 166 || n_shdn != 80) ? "FAIL" : "PASS");
         ok &= !bad && n_gu >= 900 && n_rt16 == 80 && n_tg4c == 166 && n_shdn == 80;
     }
+    /* Ordinary seams override C64 variants. First, final and Engram retain their paths. */
+    {
+        const struct { uint32_t m, tg, lds; int variant; } cases[] = {
+            {1, 1, 60672, MHC_TG1}, {16, 1, 60672, MHC_TG1}, {17, 16, 122368, MHC_TAIL},
+            {20, 4, 73728, MHC_TG4}, {96, 4, 73728, MHC_TG4}, {97, 16, 122368, MHC_TAIL},
+            {512, 16, 122368, MHC_TG16}, {513, 16, 122368, MHC_TAIL}
+        };
+        int bad = dsv41_mhc_asm_enabled();
+        dsv41_kernels_use_seam_tg4c(1);
+        dsv41_kernels_use_seam16_bf16(1);
+        dsv41_kernels_use_mhc_asm(1);
+        for (size_t j = 0; j < sizeof cases / sizeof cases[0]; ++j) {
+            const uint32_t m = cases[j].m, tg = cases[j].tg;
+            const char *why = "";
+            if (dsv41_arena_init(&A, m, dsv41_moe_tasks_bound(m)) ||
+                dsv41_plan_step(&P, m, PL_FUSE_ZERO | PL_FUSE_EPI | (m > PL_MAX_M ? PL_MID_PREFILL : 0)) ||
+                dsv41_plan_check(&P, &A, &why)) {
+                printf("mHC M=%u plan failed %s\n", m, why);
+                bad = 1;
+                continue;
+            }
+            unsigned n = 0;
+            for (uint32_t i = 0; i < P.n; ++i) {
+                const Dsv41Launch *l = &P.l[i];
+                const int v = dsv41_launch_mhc_asm(l);
+                if (!v) continue;
+                ++n;
+                bad |= v != cases[j].variant || l->kernel != K_HC_SEAM || l->wt == W_FINAL ||
+                       l->n_rd != 4 || l->n_wr != 7 || l->block != 256 || l->cluster != 10 ||
+                       l->grid_wgs != 10 * ((m + tg - 1) / tg) || l->lds != cases[j].lds ||
+                       dsv41_launch_tg4c(l) || dsv41_launch_seam16_bf16(l);
+            }
+            bad |= n != 77;
+        }
+        dsv41_kernels_use_mhc_asm(0);
+        dsv41_kernels_use_seam16_bf16(0);
+        dsv41_kernels_use_seam_tg4c(0);
+        printf("mHC ASM dispatch -> %s\n", bad ? "FAIL" : "PASS");
+        ok &= !bad;
+    }
     ok &= check_blobs(argc, argv);
     printf(ok ? "PLAN_OK\n" : "PLAN_FAIL\n");
     return ok ? 0 : 1;

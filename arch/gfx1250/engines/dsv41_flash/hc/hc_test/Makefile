@@ -59,8 +59,8 @@ seam-tg1-v2: libhcseam_cpu_tg1_cl0.so libhcseam_cpu_tg1_cl63.so libarpush_cpu.so
 kfd_mgpu.o: $(RT)/kfd_mgpu.asm
 	$(NASM) $(NASM_INC) -f elf64 $< -o $@
 
-test_hc_gpu: test_hc_gpu.c kfd_mgpu.o
-	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -no-pie -o $@ $^ -lm
+test_hc_gpu: test_hc_gpu.c kfd_mgpu.o ../../loader/dsv41_hc_fn_bf16.h
+	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -no-pie -o $@ $(filter %.c %.o,$^) -lm
 
 test_router_gpu: test_router_gpu.c kfd_mgpu.o
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -no-pie -o $@ $^ -lm

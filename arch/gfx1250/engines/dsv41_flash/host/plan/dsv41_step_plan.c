@@ -608,6 +608,20 @@ static int seam_tg4c(uint32_t M) {
     const uint32_t hi = (g_c64_v5 && g_tg4c_max >= PL_SEAM_TG4C_WIDE_MAX_M) ? PL_V5_SEAM_MAX_M : g_tg4c_max;
     return g_seam_tg4c && M >= tg4c_first() && M <= hi;
 }
+static int g_mhc_asm;
+void dsv41_kernels_use_mhc_asm(int on) { g_mhc_asm = on != 0; }
+int dsv41_mhc_asm_enabled(void) { return g_mhc_asm; }
+const uint32_t dsv41_mhc_lds[MHC_COUNT] = {0, 60672, 73728, 122368, 122368};
+static const uint32_t mhc_tg[MHC_COUNT] = {0, 1, 4, 16, 16};
+
+int dsv41_launch_mhc_asm(const Dsv41Launch *l) {
+    if (!g_mhc_asm || l->kernel != K_HC_SEAM || l->n_rd != 4 || l->n_wr != 7 ||
+        (l->wt != W_HC_ATTN && l->wt != W_HC_FFN)) return MHC_OFF;
+    if (l->M <= 16) return MHC_TG1;
+    if (l->M <= 96 && l->M % 4 == 0) return MHC_TG4;
+    return l->M % 16 ? MHC_TAIL : MHC_TG16;
+}
+
 static uint32_t seam_tg(uint32_t M) {
     if (seam_tg4c(M)) return 4;  /* explicit 65..96 cluster range wins over other groups */
     if (g_seam_tg1 && M <= dsv41_seam_tg1_max()) return 1;  /* first: tg1 wins where a tg8 range overlaps it */
@@ -623,7 +637,7 @@ int dsv41_launch_tg2(const Dsv41Launch *l) { return dsv41_launch_seam_tg(l) == 2
 int dsv41_launch_tg16(const Dsv41Launch *l) { return dsv41_launch_seam_tg(l) == 16; }
 int dsv41_launch_tg8(const Dsv41Launch *l) { return dsv41_launch_seam_tg(l) == 8; }
 int dsv41_seam_tg8_enabled(void) { return g_seam_tg8; }
-int dsv41_launch_tg4c(const Dsv41Launch *l) { return dsv41_kernel_has_tg1(l->kernel) && seam_tg4c(l->M); }
+int dsv41_launch_tg4c(const Dsv41Launch *l) { return dsv41_kernel_has_tg1(l->kernel) && seam_tg4c(l->M) && !dsv41_launch_mhc_asm(l); }
 int dsv41_launch_seam_s4(const Dsv41Launch *l) {
     return l->kernel == K_HC_SEAM && (l->wt == W_HC_ATTN || l->wt == W_HC_FFN) && l->n_wr == 7 && small_nt_rows(l->M) && l->M <= PL_SEAM_S4_MAX_M &&
            dsv41_launch_tg4c(l) ? g_seam_s4 : 0;
@@ -634,12 +648,12 @@ int  dsv41_seam16_enabled(void) { return g_seam16; }
 void dsv41_kernels_use_seam16_bf16(int on) { g_seam16_bf16 = on != 0; }
 int  dsv41_seam16_bf16_enabled(void) { return g_seam16_bf16; }
 int  dsv41_launch_seam16_bf16(const Dsv41Launch *l) {
-    if (!g_seam16_bf16 || l->kernel != K_HC_SEAM || l->wt == W_FINAL || l->n_rd != 4 || l->n_wr != 7) return 0;
+    if (dsv41_launch_mhc_asm(l) || !g_seam16_bf16 || l->kernel != K_HC_SEAM || l->wt == W_FINAL || l->n_rd != 4 || l->n_wr != 7) return 0;
     if (l->M < PL_SEAM16_MIN_M || l->M > PL_SEAM16_MAX_M) return 0;
     return l->M >= PL_SEAM16_N5_MIN_M ? 5 : 2;
 }
 int  dsv41_launch_seam16(const Dsv41Launch *l) {
-    if (g_seam16_bf16) return 0;
+    if (g_seam16_bf16 || dsv41_launch_mhc_asm(l)) return 0;
     if (!g_seam16 || l->kernel != K_HC_SEAM || l->wt == W_FINAL || l->n_rd != 4 || l->n_wr != 7) return 0;
     if (l->M < PL_SEAM16_MIN_M || l->M > PL_SEAM16_MAX_M) return 0;
     return l->M >= PL_SEAM16_N5_MIN_M ? 5 : 2;
@@ -658,7 +672,7 @@ uint32_t dsv41_launch_karg_size(const Dsv41Launch *l) {
 void dsv41_kernels_use_seam_wide(int on) { g_seam_wide = on != 0; }
 int dsv41_seam_wide_enabled(void) { return g_seam_wide; }
 int dsv41_launch_seam_wide(const Dsv41Launch *l) {
-    if (!g_seam_wide || l->kernel != K_HC_SEAM || l->wt == W_FINAL || dsv41_launch_seam16(l) || dsv41_launch_seam16_bf16(l)) return 0;
+    if (dsv41_launch_mhc_asm(l) || !g_seam_wide || l->kernel != K_HC_SEAM || l->wt == W_FINAL || dsv41_launch_seam16(l) || dsv41_launch_seam16_bf16(l)) return 0;
     const uint32_t t = seam_tg(l->M);
     return t == 8 || t == 16 ? (int)t : 0;
 }
@@ -1158,7 +1172,13 @@ static void seam(Ctx *c, Stream *st, int slot, int first, int final_) {
         l->lamport_slot = (uint16_t)slot;
         l->wt = (uint8_t)(final_ ? W_FINAL : c->sub == 0 ? W_HC_ATTN : W_HC_FFN);
         if (dsv41_launch_seam_s4(l)) l->block = PL_SEAM_S4_BLOCK;
-        if (s16) {
+        const int mhc = dsv41_launch_mhc_asm(l);
+        if (mhc) {
+            l->grid_wgs = 10u * cdiv(l->M, mhc_tg[mhc]);
+            l->block = 256;
+            l->cluster = 10;
+            l->lds = dsv41_mhc_lds[mhc];
+        } else if (s16) {
             l->block   = s16 == 5 ? PL_SEAM16_N5_BLOCK   : PL_SEAM16_N2_BLOCK;
             l->lds     = s16 == 5 ? PL_SEAM16_N5_LDS     : PL_SEAM16_N2_LDS;
             l->cluster = s16 == 5 ? PL_SEAM16_N5_CLUSTER : PL_SEAM16_N2_CLUSTER;
@@ -1876,7 +1896,13 @@ int dsv41_plan_check(const Dsv41Plan *p, const Dsv41Arena *a, const char **why) 
                 *why = "seam tg4c requires ten workgroups of 256 (s4: 288) threads per four tokens"; return (int)i + 1;
             }
             const int s16 = dsv41_launch_seam16_bf16(l) ? dsv41_launch_seam16_bf16(l) : dsv41_launch_seam16(l);
-            if (s16) {
+            const int mhc = dsv41_launch_mhc_asm(l);
+            if (mhc) {
+                if (l->block != 256 || l->cluster != 10 || l->lds != dsv41_mhc_lds[mhc] ||
+                    l->grid_wgs != 10u * cdiv(l->M, mhc_tg[mhc])) {
+                    *why = "mHC ASM launch geometry differs from blob"; return (int)i + 1;
+                }
+            } else if (s16) {
                 const uint32_t want_blk = s16 == 5 ? PL_SEAM16_N5_BLOCK   : PL_SEAM16_N2_BLOCK;
                 const uint32_t want_cl  = s16 == 5 ? PL_SEAM16_N5_CLUSTER : PL_SEAM16_N2_CLUSTER;
                 const uint32_t want_lds = s16 == 5 ? PL_SEAM16_N5_LDS     : PL_SEAM16_N2_LDS;
