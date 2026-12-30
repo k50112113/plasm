@@ -726,6 +726,30 @@ int main(int argc, char **argv) {
                 (unsigned)PL_GEMM_TDM5_MIN_M, (unsigned)PL_GEMM_TDM5_MAX_M,
                 PL_GEMM_TDM5_BLOCK, PL_GEMM_TDM5_LDS);
     }
+    const char *dgw_env = getenv("DSV41_GEMM_DGW"); /* mask: 1 WQKV_A, 2 W_COMP, 4 WO_A, 8 WO_B; M 17..96, ahead of every other build */
+    if (dgw_env && *dgw_env && strcmp(dgw_env, "0")) {
+        char *end = NULL;
+        const unsigned long v = strtoul(dgw_env, &end, 10);
+        if (strspn(dgw_env, "0123456789") != strlen(dgw_env) || *end || v == 0 || v > PL_GEMM_DGW_MASK) {
+            fprintf(stderr, "server: invalid DSV41_GEMM_DGW (want 0 or mask 1..%u: 1=WQKV_A, 2=W_COMP, 4=WO_A, 8=WO_B)\n",
+                    (unsigned)PL_GEMM_DGW_MASK);
+            return 2;
+        }
+        if (!plane_on) { fprintf(stderr, "server: DSV41_GEMM_DGW requires DSV41_GEMM_PLANE=1\n"); return 2; }
+        if ((v & 12u) && !(flags & PL_FUSE_EPI)) {
+            fprintf(stderr, "server: DSV41_GEMM_DGW bits 2 and 3 (WO_A, WO_B) require PL_FUSE_EPI (%u) in --flags\n",
+                    (unsigned)PL_FUSE_EPI);
+            return 2;
+        }
+        if (dsv41_kernels_use_gemm_dgw_mask((int)v)) {
+            fprintf(stderr, "server: DSV41_GEMM_DGW=%lu rejected by planner\n", v);
+            return 2;
+        }
+        fprintf(stderr, "server: GEMM%s%s%s%s, %u <= M <= %u runs k_dsv41_gemm_dgw_*.bin "
+                        "(wave split-K, ks=1, native compact ws, kernarg preload: executable kernarg memory)\n",
+                (v & 1u) ? " WQKV_A" : "", (v & 2u) ? " W_COMP" : "", (v & 4u) ? " WO_A" : "", (v & 8u) ? " WO_B" : "",
+                (unsigned)PL_GEMM_DGW_MIN_M, (unsigned)PL_GEMM_DGW_MAX_M);
+    }
     const char *c8_env = getenv("DSV41_GEMM_C8");
     if (c8_env && *c8_env && strcmp(c8_env, "0")) {
         char *end = NULL;

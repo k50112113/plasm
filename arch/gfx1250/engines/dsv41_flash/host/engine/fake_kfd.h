@@ -13,5 +13,6 @@ extern int      fake_gpus;
 extern uint64_t fake_bytes[8];
 extern uint32_t fake_kicks, fake_kick_n[64];
 extern void   (*fake_on_alloc)(void *p, uint64_t n);
+extern void   (*fake_on_vram_flags)(void *p, uint64_t n, uint32_t flags);   /* optional: kfd_mgpu_alloc_vram flags */
 extern int      fake_mt;          /* 1: enqueues may come from several threads */   /* optional: told of every allocation */
 #endif

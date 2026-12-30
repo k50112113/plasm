@@ -287,12 +287,19 @@ static int load_v3_blob(Dsv41Engine *e, const char *const *dirs, const char *nam
     return rc;
 }
 
+/* DSV41_GEMM_DGW bit of build k */
+static int dgw_mask_bit(int k) {
+    const int wt = dsv41_gemm_dgw[k - K_GEMM_DGW0].wt;
+    return wt == W_WQKV_A ? 1 : wt == W_COMP ? 2 : wt == W_WO_A ? 4 : wt == W_WO_B ? 8 : 0;
+}
+
 static int load_kernels(Dsv41Engine *e, const char *const *dirs, const char **why) {
     if (g_gemm_big2d && !g_gemm_plane) { *why = "gemm_big2d requires gemm_plane"; return -2; }
     if (dsv41_gemm_m32_enabled() && !g_gemm_plane) { *why = "gemm_m32x64 requires gemm_plane"; return -2; }
     if (dsv41_gemm_k4_enabled() && !g_gemm_plane) { *why = "gemm_k4 requires gemm_plane"; return -2; }
     if (dsv41_gemm_tdm_mask() && !g_gemm_plane) { *why = "gemm_tdm requires gemm_plane"; return -2; }
     if (dsv41_gemm_tdm5_mask() && !g_gemm_plane) { *why = "gemm_tdm5 requires gemm_plane"; return -2; }
+    if (dsv41_gemm_dgw_mask() && !g_gemm_plane) { *why = "gemm_dgw requires gemm_plane"; return -2; }
     if (dsv41_gemm_c8_mask() && !g_gemm_plane) { *why = "gemm_c8 requires gemm_plane"; return -2; }
     if (dsv41_gemm_c8_mask() && !kfd_mgpu_cluster_packets) { *why = "gemm_c8 requires a runtime with cluster packets"; return -2; }
     if (dsv41_gemm_c512_mask() && !g_gemm_plane) { *why = "gemm_c512 requires gemm_plane"; return -2; }
@@ -427,6 +434,7 @@ static int load_kernels(Dsv41Engine *e, const char *const *dirs, const char **wh
         if (dsv41_kernel_is_v3_gemm(k) && !dsv41_c64_v3_enabled()) continue;
         if (dsv41_kernel_is_v5_gemm(k) && !dsv41_c64_v5_enabled()) continue;
         if (k == K_GEMM_TDM5 && !dsv41_gemm_tdm5_mask()) continue;
+        if (dsv41_kernel_is_dgw(k) && !(dsv41_gemm_dgw_mask() & dgw_mask_bit(k))) continue;
         if ((tg16 || tg8) && !g_seam_push) continue;    /* the tg16 / tg8 builds exist only with the push protocol */
         if (tg4c && !dsv41_seam_tg4c_enabled()) continue;
         if (wide && !dsv41_seam_wide_enabled()) continue;
@@ -514,6 +522,11 @@ static int load_kernels(Dsv41Engine *e, const char *const *dirs, const char **wh
         if (!b && k == K_MOE_MONO) { *why = "missing k_dsv41_moe_mono_m16_e384.bin"; return -2; }
         if (!b && k == K_GEMM_K16) { *why = "missing k_dsv41_gemm_mxfp8_m16x16_k8.bin"; return -2; }
         if (!b && k == K_GEMM_TDM5) { *why = "missing k_dsv41_gemm_mxfp8_m32x32_tdm5.bin"; return -2; }
+        if (!b && dsv41_kernel_is_dgw(k)) {
+            static char msg[300];
+            snprintf(msg, sizeof msg, "missing %s (DSV41_GEMM_DGW)", name);
+            *why = msg; return -2;
+        }
         if (!b && dsv41_kernel_is_c512(k)) {
             static char msg[300];
             snprintf(msg, sizeof msg, "missing %s (DSV41_GEMM_C512)", name);
@@ -712,6 +725,20 @@ static int load_kernels(Dsv41Engine *e, const char *const *dirs, const char **wh
             for (size_t j = 0; j < n; ++j) tag = (tag ^ b[j]) * UINT64_C(1099511628211);
             if (n != 10040u || tag != UINT64_C(0xd1a9cc6bfc1af5bb)) {
                 free(b); *why = "wrong gemm tdm5 image"; return -2;
+            }
+        }
+        /* All five pinned (gemm_src/build_dgw.sh): 28 kernarg dwords preloaded, see the kernarg allocation. */
+        if (dsv41_kernel_is_dgw(k)) {
+            static const size_t   dgw_sz[PL_DGW_BUILDS]  = {6992u, 5004u, 5000u, 12056u, 8212u};
+            static const uint64_t dgw_fnv[PL_DGW_BUILDS] = {
+                UINT64_C(0x970434f755a9e90a), UINT64_C(0xbab3f732210d6a82), UINT64_C(0x7abc5874fc52def1),
+                UINT64_C(0x6a9017ea738d9ad9), UINT64_C(0xf27b966efc82f24f),
+            };
+            const int s = k - K_GEMM_DGW0;
+            uint64_t tag = UINT64_C(14695981039346656037);
+            for (size_t j = 0; j < n; ++j) tag = (tag ^ b[j]) * UINT64_C(1099511628211);
+            if (n != dgw_sz[s] || tag != dgw_fnv[s]) {
+                free(b); *why = "wrong gemm dgw image"; return -2;
             }
         }
         /* All four pinned, see select_pack_image. */
@@ -1135,7 +1162,8 @@ int dsv41_engine_init(Dsv41Engine *e, int n_gpu, uint32_t max_m, uint32_t flags,
         const int g = dsv41_engine_gpu(e, r);
         e->arena_va[r] = n_gpu > 1 ? kfd_mgpu_alloc_vram_p2p(g, e->arena.total)
                                    : kfd_mgpu_alloc_vram(g, e->arena.total, KFD_ALLOC_VRAM_PUBLIC);
-        e->kargs[r] = kfd_mgpu_alloc_vram(g, e->kargs_cap, KFD_ALLOC_VRAM_PUBLIC);
+        /* executable: the CP faults on a kernarg preload (DSV41_GEMM_DGW builds) from non-executable memory */
+        e->kargs[r] = kfd_mgpu_alloc_vram(g, e->kargs_cap, dsv41_gemm_dgw_mask() ? KFD_ALLOC_VRAM_EXEC : KFD_ALLOC_VRAM_PUBLIC);
         for (int t = 0; t < 2; ++t) {
             e->kshadow[r][t] = aligned_alloc(64, e->kargs_cap);
             if (!e->kshadow[r][t]) { *why = "kernarg shadow"; free_shadows(e); kfd_mgpu_fini(); return -4; }

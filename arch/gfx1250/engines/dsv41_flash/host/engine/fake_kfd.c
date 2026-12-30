@@ -16,6 +16,7 @@ uint32_t fake_n;
 int      fake_gpus;
 uint64_t fake_bytes[8];
 void   (*fake_on_alloc)(void *p, uint64_t n);
+void   (*fake_on_vram_flags)(void *p, uint64_t n, uint32_t flags);
 
 int64_t kfd_mgpu_init(int n) { fake_gpus = n; fake_n = 0; memset(fake_bytes, 0, sizeof fake_bytes); return 0; }
 
@@ -28,7 +29,11 @@ static void *take(int gpu, uint64_t n) {
     if (fake_on_alloc) fake_on_alloc(p, n);
     return p;
 }
-void *kfd_mgpu_alloc_vram(int gpu, uint64_t n, uint32_t flags) { (void)flags; return take(gpu, n); }
+void *kfd_mgpu_alloc_vram(int gpu, uint64_t n, uint32_t flags) {
+    void *p = take(gpu, n);
+    if (p && fake_on_vram_flags) fake_on_vram_flags(p, n, flags);
+    return p;
+}
 void *kfd_mgpu_alloc_vram_p2p(int gpu, uint64_t n) { return take(gpu, n); }
 void *kfd_mgpu_alloc_shared(uint64_t n) { return take(0, n); }
 static void overflow(void) { fprintf(stderr, "fake kfd: enqueue log full (%d)\n", FAKE_MAX_ENQ); abort(); }

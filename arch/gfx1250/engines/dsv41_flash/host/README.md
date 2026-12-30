@@ -99,6 +99,19 @@ Opt-in environment variables:
   native compact weight scales. It takes priority over K4 at those row counts. The normal dispatch applies outside that range.
   Set `DSV41_GEMM_TDM=10` and `DSV41_GEMM_TDM5=3` to select all four weights. Only WQ_B and WO_B need expanded scales.
   Rebuild with `sh gemm_src/build_tdm5.sh OUT`. Startup checks the image size and FNV-1a checksum.
+- `DSV41_GEMM_DGW=<mask>` (`1` WQKV_A, `2` W_COMP, `4` WO_A, `8` WO_B, `15` all; default off; requires `DSV41_GEMM_PLANE=1`,
+  and `PL_FUSE_EPI` for WO_A and WO_B): runs the wave split-K builds `k_dsv41_gemm_dgw_{wqkv_a,comp_g2,comp_g1,wo_a,wo_b}.bin`
+  for `17 <= M <= 96`, ahead of every other build of those weights. Each wave of a workgroup streams its own K range through a
+  private TDM ring, one barrier reduces in LDS, the owner waves run the epilogue (WO_A EPI_MXFP8, WO_B EPI_PUSH). WO_B
+  writes its bf16 rows to a 4 KiB LDS tile first, then every lane stores one 16 B piece of a whole line to each of the four
+  destinations (as tdm_wo_b_line: narrow far stores cost a CU about as long as full lines). N, Kp, G and
+  the grid are compile-time, so there is one build per weight shape (W_COMP: G=2 on ratio-2 layers, G=1 on the others).
+  Native compact weight scales. The builds preload 28 kernarg dwords, so the engine allocates its kernarg memory executable
+  while the switch is on. The WO_B build is not admitted to `DSV41_LAMPORT_OVERLAP` (nor are the WO_B builds of the c64
+  switch set). Single-kernel times, cold weights, one GPU, against the builds the c64 switch set runs: WQKV_A 4.1 us
+  (TDM5 8.4) and WO_A 4.3 us (TDM5 8.2) at M=96; W_COMP 3.9 us (K4 12.2) at M=96; WO_B 3.5..4.0 us (tdm_wo_b_line_nt
+  4.6..5.0 for M <= 64, c512 m32n64 sysnt 6.5..6.7 for M 65..96).
+  Rebuild with `sh gemm_src/build_dgw.sh OUT` (`UPDATE=1` rewrites the asm). Startup checks the image sizes and FNV-1a checksums.
 - `DSV41_MOE_GU_SH_K4=1`: the 4-wave shared-expert GU kernel.
 - `DSV41_MOE_GU_MID=1`: the 8-wave GU kernel for 17 to 96 rows. It needs `DSV41_MOE_GU_TILE=1` and `DSV41_MOE_GU_SH_K4=1`.
 - `DSV41_MOE_DN_DEEP=1|2`: the deep shared-expert DN for steps of up to `DSV41_MOE_DN_DEEP_MAX` rows (default 16).

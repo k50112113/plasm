@@ -23,7 +23,7 @@ CFLAGS = -O2 -std=c11 -Wall -Wextra -Werror -I$(PLAN) -I$(E24A_INC) -I$(MOE_INC)
 ENGINE = dsv41_engine.c dsv41_engine.h $(PLAN)/plan_all.o
 OBJS = $(PLAN)/plan_all.o
 
-test: test_code_copies test_lamport test_engine test_engine_tdm test_engine_tdm5 test_engine_c512 test_engine_c512_oldrt test_c64_winners test_widek_draft test_widek_draft_oldrt test_c64_v3 test_c64_v3_oldrt test_c64_v4 test_c64_v4_oldrt test_engine_l0_dry test_engine_text test_kvmem test_text_window $(FIX) nopush notg16 notg1v2 test_lp_gate noc8 test_engine_oldrt
+test: test_code_copies test_lamport test_engine test_engine_tdm test_engine_tdm5 test_engine_dgw test_engine_c512 test_engine_c512_oldrt test_c64_winners test_widek_draft test_widek_draft_oldrt test_c64_v3 test_c64_v3_oldrt test_c64_v4 test_c64_v4_oldrt test_engine_l0_dry test_engine_text test_kvmem test_text_window $(FIX) nopush notg16 notg1v2 test_lp_gate noc8 test_engine_oldrt
 	$(MAKE) test_engine_tg4c test_engine_wide test_tg4c_oldrt test_router_tdm test_router_private
 	./test_c64_winners $(BLOBS)
 	rm -rf widek_blobs && mkdir widek_blobs
@@ -111,6 +111,8 @@ test: test_code_copies test_lamport test_engine test_engine_tdm test_engine_tdm5
 	./test_engine_tdm tdm_blobs $(BLOBS)
 	rm -rf tdm5_blobs && mkdir tdm5_blobs
 	./test_engine_tdm5 tdm5_blobs $(BLOBS)
+	rm -rf dgw_blobs && mkdir dgw_blobs
+	./test_engine_dgw dgw_blobs $(BLOBS)
 	rm -rf c512_blobs && mkdir c512_blobs
 	./test_engine_c512 c512_blobs $(BLOBS)
 	rm -rf c512_oldrt_blobs && mkdir c512_oldrt_blobs
@@ -172,6 +174,13 @@ test_engine_tdm5: test_engine_tdm5.c fake_kfd.c fake_kfd.h $(ENGINE) ../gemm_bui
 
 ../gemm_build/k_dsv41_gemm_mxfp8_m32x32_tdm5.bin: ../gemm_build/k_dsv41_gemm_mxfp8_m32x32_tdm5.asm
 	$(MAKE) -C .. gemm_build/k_dsv41_gemm_mxfp8_m32x32_tdm5.bin
+
+DGW_BINS = $(patsubst %,../gemm_build/k_dsv41_gemm_dgw_%.bin,wqkv_a comp_g2 comp_g1 wo_a wo_b)
+test_engine_dgw: test_engine_dgw.c fake_kfd.c fake_kfd.h $(ENGINE) $(DGW_BINS)
+	$(CC) $(CFLAGS) -o $@ test_engine_dgw.c dsv41_engine.c fake_kfd.c $(OBJS) -lm -lpthread
+
+../gemm_build/k_dsv41_gemm_dgw_%.bin: ../gemm_build/k_dsv41_gemm_dgw_%.asm
+	$(MAKE) -C .. gemm_build/k_dsv41_gemm_dgw_$*.bin
 
 C512_BINS = ../gemm_build/k_dsv41_gemm_mxfp8_c512_m32n64_k256_c4x2.bin \
             ../gemm_build/k_dsv41_gemm_mxfp8_c512_m64n128_k256_c4x2.bin \

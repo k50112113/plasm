@@ -100,7 +100,9 @@ typedef enum {
     K_GEMM_V5_END = K_GEMM_V5_M32N64 + 1,
     K_GEMM_M1024_64 = K_GEMM_V5_END, /* opt-in DSV41_GEMM_M1024=1: m64n128_k128_nb4 (cl=8, LDS 105120, WQ_B 385..512, SH_DN 385..768) */
     K_GEMM_M1024_128, /* opt-in DSV41_GEMM_M1024=1: m128n128_k128_nb4 (cl=8, LDS 144544, WQ_B 513..1024, SH_DN 769..1024) */
-    K_COUNT = K_GEMM_M1024_128 + 1
+    K_GEMM_DGW0,      /* opt-in DSV41_GEMM_DGW: wave split-K MXFP8 GEMMs, K_GEMM_DGW0 + PL_DGW_* (M in 17..96, ks=1) */
+    K_GEMM_DGW_END = K_GEMM_DGW0 + 5,   /* PL_DGW_BUILDS */
+    K_COUNT = K_GEMM_DGW_END
 } Dsv41Kernel;
 
 typedef enum {
@@ -396,6 +398,23 @@ int dsv41_wqb_in_enabled(void);
 #define PL_GEMM_TDM5_MASK   3u
 int dsv41_kernels_use_gemm_tdm5_mask(int mask);
 int dsv41_gemm_tdm5_mask(void);
+/* opt-in (DSV41_GEMM_DGW=mask, needs DSV41_GEMM_PLANE=1): wave split-K MXFP8 GEMMs for M in 17..96 from
+ * gemm_src/gen_dsv41_gemm_dgw.py (build_dgw.sh). One build per weight shape (N, Kp, G compile-time), a fixed grid
+ * (one workgroup per n-tile x 96-row block; blocks past M return at once), ks=1, compact ws, 28 kernarg dwords preloaded
+ * (the engine then allocates its kernarg memory executable).
+ * bit0 (1) = W_WQKV_A (EPI_NONE), bit1 (2) = W_COMP (EPI_NONE, planar, shared X; G 2 and 1 builds),
+ * bit2 (4) = W_WO_A (EPI_MXFP8, needs PL_FUSE_EPI), bit3 (8) = W_WO_B (EPI_PUSH, needs PL_FUSE_EPI and DSV41_WOB_PUSH != 1).
+ * Takes priority over every other build of those weights in that M range.
+ * Returns 0 on success, -1 on bad mask. */
+enum { PL_DGW_WQKV_A, PL_DGW_COMP_G2, PL_DGW_COMP_G1, PL_DGW_WO_A, PL_DGW_WO_B, PL_DGW_BUILDS };
+typedef struct { uint8_t wt, g, epi; uint16_t block; uint32_t lds, n, kp, grid; } Dsv41GemmDgw;
+extern const Dsv41GemmDgw dsv41_gemm_dgw[PL_DGW_BUILDS];
+#define PL_GEMM_DGW_MIN_M   17u
+#define PL_GEMM_DGW_MAX_M   PL_MAX_M
+#define PL_GEMM_DGW_MASK    15u
+int dsv41_kernels_use_gemm_dgw_mask(int mask);
+int dsv41_gemm_dgw_mask(void);
+static inline int dsv41_kernel_is_dgw(int k) { return k >= K_GEMM_DGW0 && k < K_GEMM_DGW_END; }
 /* opt-in (DSV41_GEMM_C512=mask, needs DSV41_GEMM_PLANE=1 and cluster-packet runtime):
  * 2x2-wave 4-buffer cluster TDM MXFP8 GEMMs (ks=1, compact ws), M ranges per bit:
  * bit0 (1)=W_WO_A M 128..1024 (EPI_MXFP8, needs PL_FUSE_EPI),

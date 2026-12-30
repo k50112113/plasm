@@ -515,6 +515,7 @@ static int build_attn(const B *c, uint8_t *out) {
 
 int dsv41_kargs_built(const Dsv41Bind *b, int kernel) {
     if (dsv41_kernel_is_tdm(kernel)) return dsv41_kernels[kernel].blob != 0;
+    if (dsv41_kernel_is_dgw(kernel)) return 1;
     switch (kernel) {
     case K_ENGRAM_GATE: case K_ENGRAM_GATHER: return b && b->engram;
     case K_INDEX_KEY: case K_INDEX_IQW: case K_INDEX_H32: case K_SELECT: case K_SELECT1:
@@ -593,6 +594,19 @@ int dsv41_kargs_slice(const Dsv41Plan *p, const Dsv41Arena *a, const Dsv41Bind *
             if (slot < 0 || !l->g_g || !l->g_n || !l->g_kp || l->g_ks != 1) { *why = "GEMM launch without shape or weights"; return -1; }
             if (l->epi == EPI_PUSH && l->lamport_slot >= PL_LAMPORT_SLOTS) { *why = "push epilogue without a slot"; return -1; }
             if (!b->ws_n32k4 || !b->ws_n32k4[l->wl][slot]) { *why = "gemm_tdm launch without n32k4 weight scales"; return -1; }
+            build_gemm(&c, dst);
+            if (grid) grid[i] = g;
+            continue;
+        }
+        if (dsv41_kernel_is_dgw(l->kernel)) {   /* compact ws, the plain GEMM block; the kernel reads no mode, zero or cnt */
+            const Dsv41GemmDgw *d = &dsv41_gemm_dgw[l->kernel - K_GEMM_DGW0];
+            if (ks != sizeof(GemmKargs)) { *why = "gemm_dgw launch of a disabled kernel"; return -1; }
+            if (l->wt != d->wt || l->g_g != d->g || l->g_n != d->n || l->g_kp != d->kp || l->g_ks != 1 || l->cluster ||
+                l->epi != d->epi || l->g_flags != (d->wt == W_COMP ? (PL_G_PLANAR | PL_G_SHARED_X) : 0) ||
+                l->M < PL_GEMM_DGW_MIN_M || l->M > PL_GEMM_DGW_MAX_M || l->grid_wgs != d->grid) {
+                *why = "gemm_dgw unsupported launch geometry"; return -1;
+            }
+            if (l->epi == EPI_PUSH && l->lamport_slot >= PL_LAMPORT_SLOTS) { *why = "push epilogue without a slot"; return -1; }
             build_gemm(&c, dst);
             if (grid) grid[i] = g;
             continue;
